@@ -17,6 +17,13 @@ limitations under the License.
 package internal
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,12 +42,15 @@ func TestNewDefaultRegistryClient(t *testing.T) {
 
 	emptyFilepath := filepath.Join(t.TempDir(), "empty-file")
 	NewWithT(t).Expect(os.Create(emptyFilepath)).Error().ShouldNot(HaveOccurred())
+	certFilePath, keyFilePath := writeTestClientCertificate(t)
 
 	testCases := []struct {
 		name                  string
 		credentialsPath       string
 		enableCache           bool
 		caFilePath            string
+		certFilePath          string
+		keyFilePath           string
 		insecureSkipTLSVerify bool
 		assertErr             types.GomegaMatcher
 		assertClient          types.GomegaMatcher
@@ -90,6 +100,36 @@ func TestNewDefaultRegistryClient(t *testing.T) {
 			assertErr:             Not(HaveOccurred()),
 			assertClient:          Not(BeNil()),
 		},
+		{
+			name:                  "valid client certificate",
+			credentialsPath:       "",
+			enableCache:           true,
+			caFilePath:            "testdata/ca-bundle.pem",
+			certFilePath:          certFilePath,
+			keyFilePath:           keyFilePath,
+			insecureSkipTLSVerify: false,
+			assertErr:             Not(HaveOccurred()),
+			assertClient:          Not(BeNil()),
+		},
+		{
+			name:                  "invalid client certificate path",
+			credentialsPath:       "",
+			enableCache:           true,
+			certFilePath:          filepath.Join(t.TempDir(), "non-existing"),
+			keyFilePath:           keyFilePath,
+			insecureSkipTLSVerify: false,
+			assertErr:             MatchError(ContainSubstring("can't load client certificate and key")),
+			assertClient:          BeNil(),
+		},
+		{
+			name:                  "client certificate without key",
+			credentialsPath:       "",
+			enableCache:           true,
+			certFilePath:          certFilePath,
+			insecureSkipTLSVerify: false,
+			assertErr:             MatchError(ContainSubstring("can't load client certificate and key")),
+			assertClient:          BeNil(),
+		},
 	}
 
 	for _, tc := range testCases {
@@ -100,12 +140,62 @@ func TestNewDefaultRegistryClient(t *testing.T) {
 				tc.credentialsPath,
 				tc.enableCache,
 				tc.caFilePath,
+				tc.certFilePath,
+				tc.keyFilePath,
 				tc.insecureSkipTLSVerify,
 			)
 			g.Expect(err).To(tc.assertErr)
 			g.Expect(client).To(tc.assertClient)
 		})
 	}
+}
+
+func TestNewClientTLSWithClientCertificate(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	certFilePath, keyFilePath := writeTestClientCertificate(t)
+
+	config, err := newClientTLS("", certFilePath, keyFilePath, false)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(config.Certificates).To(HaveLen(1))
+	g.Expect(config.RootCAs).To(BeNil())
+	g.Expect(config.InsecureSkipVerify).To(BeFalse())
+
+	config, err = newClientTLS("", "", "", false)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(config.Certificates).To(BeEmpty())
+}
+
+// writeTestClientCertificate writes a self-signed client certificate and key to temporary files and returns their paths.
+func writeTestClientCertificate(t *testing.T) (string, string) {
+	t.Helper()
+	g := NewWithT(t)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test-client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	dir := t.TempDir()
+	certFilePath := filepath.Join(dir, "tls.crt")
+	keyFilePath := filepath.Join(dir, "tls.key")
+	g.Expect(os.WriteFile(certFilePath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)).To(Succeed())
+	g.Expect(os.WriteFile(keyFilePath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600)).To(Succeed())
+
+	return certFilePath, keyFilePath
 }
 
 func TestGenerateHelmInstallConfig(t *testing.T) {

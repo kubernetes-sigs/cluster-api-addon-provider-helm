@@ -82,4 +82,7 @@ const (
 
 	// GetCACertificateFailedReason indicates that the HelmReleaseProxy failed to get the CA certiicate for the Helm registry.
 	GetCACertificateFailedReason = "GetCACertificateFailed"
+
+	// GetClientCertificateFailedReason indicates that the HelmReleaseProxy failed to get the TLS client certificate for the Helm registry.
+	GetClientCertificateFailedReason = "GetClientCertificateFailed"
 )
