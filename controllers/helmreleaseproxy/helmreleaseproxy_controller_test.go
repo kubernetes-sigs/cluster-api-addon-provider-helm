@@ -18,6 +18,7 @@ package helmreleaseproxy
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -212,6 +213,38 @@ var (
 		},
 	}
 
+	defaultProxyWithClientCertRef = &addonsv1alpha1.HelmReleaseProxy{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "HelmReleaseProxy",
+			APIVersion: "addons.cluster.x-k8s.io/v1alpha1",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-proxy",
+			Namespace: "default",
+		},
+		Spec: addonsv1alpha1.HelmReleaseProxySpec{
+			ClusterRef: corev1.ObjectReference{
+				APIVersion: "cluster.x-k8s.io/v1beta1",
+				Kind:       "Cluster",
+				Namespace:  "default",
+				Name:       "test-cluster",
+			},
+			RepoURL:           "https://test-repo",
+			ChartName:         "test-chart",
+			Version:           "test-version",
+			ReleaseName:       "test-release",
+			ReleaseNamespace:  "default",
+			Values:            "test-values",
+			ReconcileStrategy: string(addonsv1alpha1.ReconcileStrategyContinuous),
+			TLSConfig: &addonsv1alpha1.TLSConfig{
+				ClientCertSecretRef: &corev1.SecretReference{
+					Name:      "test-client-cert",
+					Namespace: "default",
+				},
+			},
+		},
+	}
+
 	defaultProxyWithSkipTLS = &addonsv1alpha1.HelmReleaseProxy{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "HelmReleaseProxy",
@@ -283,7 +316,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "successfully install a Helm release",
 			helmReleaseProxy: defaultProxy.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", defaultProxy.DeepCopy().Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", defaultProxy.DeepCopy().Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -307,7 +340,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "successfully install a Helm release with a generated name",
 			helmReleaseProxy: generateNameProxy,
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", generateNameProxy.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", generateNameProxy.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -331,7 +364,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "Helm release pending",
 			helmReleaseProxy: defaultProxy.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", defaultProxy.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", defaultProxy.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -357,7 +390,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "Helm client returns error",
 			helmReleaseProxy: defaultProxy.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", defaultProxy.Spec).Return(nil, errInternal).Times(1)
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", defaultProxy.Spec).Return(nil, errInternal).Times(1)
 			},
 			expect: func(g *WithT, hrp *addonsv1alpha1.HelmReleaseProxy) {
 				_, ok := hrp.Annotations[addonsv1alpha1.IsReleaseNameGeneratedAnnotation]
@@ -374,7 +407,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "Helm release in a failed state, no client error",
 			helmReleaseProxy: defaultProxy.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", defaultProxy.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", defaultProxy.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -415,7 +448,7 @@ func TestReconcileNormal(t *testing.T) {
 			name:             "successfully install a Helm release when strategy is InstallOnce",
 			helmReleaseProxy: installOnceProxyNotInstalled.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", installOnceProxyNotInstalled.DeepCopy().Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", installOnceProxyNotInstalled.DeepCopy().Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -458,7 +491,7 @@ func TestReconcileNormal(t *testing.T) {
 					Build(),
 			}
 
-			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", "", restConfig)
+			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", "", "", "", restConfig)
 			if tc.expectedError != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err).To(MatchError(tc.expectedError), err.Error())
@@ -484,7 +517,7 @@ func TestReconcileNormalWithCredentialRef(t *testing.T) {
 			name:             "successfully install a Helm release",
 			helmReleaseProxy: defaultProxyWithCredentialRef.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "/tmp/oci-credentials-xyz.json", "", defaultProxyWithCredentialRef.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "/tmp/oci-credentials-xyz.json", "", "", "", defaultProxyWithCredentialRef.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -523,7 +556,7 @@ func TestReconcileNormalWithCredentialRef(t *testing.T) {
 					Build(),
 			}
 
-			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "/tmp/oci-credentials-xyz.json", "", restConfig)
+			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "/tmp/oci-credentials-xyz.json", "", "", "", restConfig)
 			if tc.expectedError != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err).To(MatchError(tc.expectedError), err.Error())
@@ -549,7 +582,7 @@ func TestReconcileNormalWithACertificateRef(t *testing.T) {
 			name:             "successfully install a Helm release",
 			helmReleaseProxy: defaultProxyWithCACertRef.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "/tmp/ca-xyz.crt", defaultProxyWithCACertRef.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "/tmp/ca-xyz.crt", "", "", defaultProxyWithCACertRef.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -588,7 +621,7 @@ func TestReconcileNormalWithACertificateRef(t *testing.T) {
 					Build(),
 			}
 
-			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", "/tmp/ca-xyz.crt", restConfig)
+			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", "/tmp/ca-xyz.crt", "", "", restConfig)
 			if tc.expectedError != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err).To(MatchError(tc.expectedError), err.Error())
@@ -596,6 +629,153 @@ func TestReconcileNormalWithACertificateRef(t *testing.T) {
 				g.Expect(err).NotTo(HaveOccurred())
 				tc.expect(g, tc.helmReleaseProxy)
 			}
+		})
+	}
+}
+
+func TestReconcileNormalWithClientCertificateRef(t *testing.T) {
+	t.Parallel()
+
+	testcases := []struct {
+		name             string
+		helmReleaseProxy *addonsv1alpha1.HelmReleaseProxy
+		clientExpect     func(g *WithT, c *mocks.MockClientMockRecorder)
+		expect           func(g *WithT, hrp *addonsv1alpha1.HelmReleaseProxy)
+		expectedError    string
+	}{
+		{
+			name:             "successfully install a Helm release",
+			helmReleaseProxy: defaultProxyWithClientCertRef.DeepCopy(),
+			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "/tmp/tls-xyz.crt", "/tmp/tls-xyz.key", defaultProxyWithClientCertRef.Spec).Return(&helmRelease.Release{
+					Name:    "test-release",
+					Version: 1,
+					Info: &helmRelease.Info{
+						Status: helmReleaseCommon.StatusDeployed,
+					},
+				}, nil).Times(1)
+			},
+			expect: func(g *WithT, hrp *addonsv1alpha1.HelmReleaseProxy) {
+				g.Expect(hrp.Spec.ReleaseName).To(Equal("test-release"))
+				g.Expect(hrp.Status.Revision).To(Equal(1))
+				g.Expect(hrp.Status.Status).To(BeEquivalentTo(helmReleaseCommon.StatusDeployed))
+
+				g.Expect(conditions.Has(hrp, addonsv1alpha1.HelmReleaseReadyCondition)).To(BeTrue())
+				g.Expect(conditions.IsTrue(hrp, addonsv1alpha1.HelmReleaseReadyCondition)).To(BeTrue())
+			},
+			expectedError: "",
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Parallel()
+			mockCtrl := gomock.NewController(t)
+			defer mockCtrl.Finish()
+
+			clientMock := mocks.NewMockClient(mockCtrl)
+			tc.clientExpect(g, clientMock.EXPECT())
+
+			r := &HelmReleaseProxyReconciler{
+				Client: fake.NewClientBuilder().
+					WithScheme(fakeScheme).
+					WithStatusSubresource(&addonsv1alpha1.HelmReleaseProxy{}).
+					Build(),
+			}
+
+			err := r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", "", "/tmp/tls-xyz.crt", "/tmp/tls-xyz.key", restConfig)
+			if tc.expectedError != "" {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(err).To(MatchError(tc.expectedError), err.Error())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+				tc.expect(g, tc.helmReleaseProxy)
+			}
+		})
+	}
+}
+
+func TestGetClientCertFiles(t *testing.T) {
+	t.Parallel()
+
+	testcases := []struct {
+		name             string
+		helmReleaseProxy *addonsv1alpha1.HelmReleaseProxy
+		secretData       map[string][]byte
+		expectFiles      bool
+		expectedError    string
+	}{
+		{
+			name:             "no client certificate secret configured",
+			helmReleaseProxy: defaultProxyWithCACertRef.DeepCopy(),
+			expectFiles:      false,
+		},
+		{
+			name:             "client certificate and key are written to files",
+			helmReleaseProxy: defaultProxyWithClientCertRef.DeepCopy(),
+			secretData: map[string][]byte{
+				corev1.TLSCertKey:       []byte("test-cert"),
+				corev1.TLSPrivateKeyKey: []byte("test-key"),
+			},
+			expectFiles: true,
+		},
+		{
+			name:             "missing tls.key in secret",
+			helmReleaseProxy: defaultProxyWithClientCertRef.DeepCopy(),
+			secretData: map[string][]byte{
+				corev1.TLSCertKey: []byte("test-cert"),
+			},
+			expectedError: "key tls.key not found in secret default/test-client-cert",
+		},
+		{
+			name:             "missing tls.crt in secret",
+			helmReleaseProxy: defaultProxyWithClientCertRef.DeepCopy(),
+			secretData: map[string][]byte{
+				corev1.TLSPrivateKeyKey: []byte("test-key"),
+			},
+			expectedError: "key tls.crt not found in secret default/test-client-cert",
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Parallel()
+
+			builder := fake.NewClientBuilder().WithScheme(fakeScheme)
+			if tc.secretData != nil {
+				builder = builder.WithObjects(&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-client-cert", Namespace: "default"},
+					Type:       corev1.SecretTypeTLS,
+					Data:       tc.secretData,
+				})
+			}
+			r := &HelmReleaseProxyReconciler{Client: builder.Build()}
+
+			certFilePath, keyFilePath, err := r.getClientCertFiles(ctx, tc.helmReleaseProxy)
+			if tc.expectedError != "" {
+				g.Expect(err).To(MatchError(tc.expectedError))
+				g.Expect(certFilePath).To(BeEmpty())
+				g.Expect(keyFilePath).To(BeEmpty())
+
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+
+			if !tc.expectFiles {
+				g.Expect(certFilePath).To(BeEmpty())
+				g.Expect(keyFilePath).To(BeEmpty())
+
+				return
+			}
+
+			t.Cleanup(func() {
+				_ = os.Remove(certFilePath)
+				_ = os.Remove(keyFilePath)
+			})
+			g.Expect(os.ReadFile(certFilePath)).To(Equal(tc.secretData[corev1.TLSCertKey]))
+			g.Expect(os.ReadFile(keyFilePath)).To(Equal(tc.secretData[corev1.TLSPrivateKeyKey]))
 		})
 	}
 }
@@ -717,7 +897,7 @@ func TestTLSSettings(t *testing.T) {
 			name:             "test",
 			helmReleaseProxy: defaultProxyWithSkipTLS.DeepCopy(),
 			clientExpect: func(g *WithT, c *mocks.MockClientMockRecorder) {
-				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", defaultProxyWithSkipTLS.Spec).Return(&helmRelease.Release{
+				c.InstallOrUpgradeHelmRelease(ctx, restConfig, "", "", "", "", defaultProxyWithSkipTLS.Spec).Return(&helmRelease.Release{
 					Name:    "test-release",
 					Version: 1,
 					Info: &helmRelease.Info{
@@ -756,7 +936,7 @@ func TestTLSSettings(t *testing.T) {
 			}
 			caFilePath, err := r.getCAFile(ctx, tc.helmReleaseProxy)
 			g.Expect(err).ToNot(HaveOccurred(), "did not expect error to get CA file")
-			err = r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", caFilePath, restConfig)
+			err = r.reconcileNormal(ctx, tc.helmReleaseProxy, clientMock, "", caFilePath, "", "", restConfig)
 			if tc.expectedError != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err).To(MatchError(tc.expectedError), err.Error())
@@ -777,6 +957,8 @@ func TestSecretReadsUseHelmReleaseProxyNamespace(t *testing.T) {
 		Data: map[string][]byte{
 			"config.json": {},
 			"ca.crt":      {},
+			"tls.crt":     {},
+			"tls.key":     {},
 		},
 	}
 	reconciler := &HelmReleaseProxyReconciler{
@@ -793,6 +975,13 @@ func TestSecretReadsUseHelmReleaseProxyNamespace(t *testing.T) {
 	caProxy.Namespace = "tenant-a"
 	caProxy.Spec.TLSConfig.CASecretRef.Namespace = foreignSecret.Namespace
 	_, err = reconciler.getCAFile(ctx, caProxy)
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+	clientCertProxy := defaultProxyWithClientCertRef.DeepCopy()
+	clientCertProxy.Namespace = "tenant-a"
+	clientCertProxy.Spec.TLSConfig.ClientCertSecretRef.Name = foreignSecret.Name
+	clientCertProxy.Spec.TLSConfig.ClientCertSecretRef.Namespace = foreignSecret.Namespace
+	_, _, err = reconciler.getClientCertFiles(ctx, clientCertProxy)
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 

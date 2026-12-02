@@ -52,7 +52,7 @@ import (
 )
 
 type Client interface {
-	InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error)
+	InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath, certFilePath, keyFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error)
 	GetHelmRelease(ctx context.Context, restConfig *rest.Config, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error)
 	UninstallHelmRelease(ctx context.Context, restConfig *rest.Config, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmReleaseAPI.UninstallReleaseResponse, error)
 }
@@ -101,7 +101,7 @@ func HelmInit(ctx context.Context, namespace string, restConfig *rest.Config) (*
 
 // InstallOrUpgradeHelmRelease installs a Helm release if it does not exist, or upgrades it if it does and differs from the spec.
 // It returns a boolean indicating whether an install or upgrade was performed.
-func (c *HelmClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error) {
+func (c *HelmClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath, certFilePath, keyFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error) {
 	log := ctrl.LoggerFrom(ctx)
 
 	log.V(2).Info("Installing or upgrading Helm release")
@@ -112,7 +112,7 @@ func (c *HelmClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig
 	existingRelease, err := c.GetHelmRelease(ctx, restConfig, spec)
 	if err != nil {
 		if errors.Is(err, helmDriver.ErrReleaseNotFound) {
-			return c.InstallHelmRelease(ctx, restConfig, credentialsPath, caFilePath, spec)
+			return c.InstallHelmRelease(ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, spec)
 		}
 
 		return nil, err
@@ -126,7 +126,7 @@ func (c *HelmClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig
 		}
 	}
 
-	return c.UpgradeHelmReleaseIfChanged(ctx, restConfig, credentialsPath, caFilePath, spec, existingRelease)
+	return c.UpgradeHelmReleaseIfChanged(ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, spec, existingRelease)
 }
 
 // waitStrategy maps the wait option onto a Helm wait strategy. Helm rejects an unset strategy.
@@ -213,7 +213,7 @@ func generateHelmUpgradeConfig(actionConfig *helmAction.Configuration, helmOptio
 }
 
 // InstallHelmRelease installs a Helm release.
-func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error) {
+func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath, certFilePath, keyFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec) (*helmRelease.Release, error) {
 	log := ctrl.LoggerFrom(ctx)
 
 	settings, actionConfig, err := HelmInit(ctx, spec.ReleaseNamespace, restConfig)
@@ -225,7 +225,7 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 	enableClientCache := spec.Options.EnableClientCache
 	log.V(2).Info("Creating install registry client", "enableClientCache", enableClientCache, "credentialsPath", credentialsPath, "cFilePath", caFilePath)
 
-	registryClient, err := newDefaultRegistryClient(credentialsPath, enableClientCache, caFilePath, ptr.Deref(spec.TLSConfig, addonsv1alpha1.TLSConfig{}).InsecureSkipTLSVerify)
+	registryClient, err := newDefaultRegistryClient(credentialsPath, enableClientCache, caFilePath, certFilePath, keyFilePath, ptr.Deref(spec.TLSConfig, addonsv1alpha1.TLSConfig{}).InsecureSkipTLSVerify)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +241,8 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 	installClient.RepoURL = repoURL
 	installClient.Version = spec.Version
 	installClient.Namespace = spec.ReleaseNamespace
+	installClient.CertFile = certFilePath
+	installClient.KeyFile = keyFilePath
 
 	if spec.ReleaseName == "" {
 		installClient.GenerateName = true
@@ -303,7 +305,7 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 }
 
 // newDefaultRegistryClient creates registry client object with default config which can be used to install/upgrade helm charts.
-func newDefaultRegistryClient(credentialsPath string, enableCache bool, caFilePath string, insecureSkipTLSVerify bool) (*registry.Client, error) {
+func newDefaultRegistryClient(credentialsPath string, enableCache bool, caFilePath, certFilePath, keyFilePath string, insecureSkipTLSVerify bool) (*registry.Client, error) {
 	opts := []registry.ClientOption{
 		registry.ClientOptDebug(true),
 		registry.ClientOptEnableCache(enableCache),
@@ -314,8 +316,8 @@ func newDefaultRegistryClient(credentialsPath string, enableCache bool, caFilePa
 		opts = append(opts, registry.ClientOptCredentialsFile(credentialsPath))
 	}
 
-	if caFilePath != "" || insecureSkipTLSVerify {
-		tlsConf, err := newClientTLS(caFilePath, insecureSkipTLSVerify)
+	if caFilePath != "" || certFilePath != "" || insecureSkipTLSVerify {
+		tlsConf, err := newClientTLS(caFilePath, certFilePath, keyFilePath, insecureSkipTLSVerify)
 		if err != nil {
 			return nil, fmt.Errorf("can't create TLS config for client: %w", err)
 		}
@@ -337,8 +339,8 @@ func newDefaultRegistryClient(credentialsPath string, enableCache bool, caFilePa
 }
 
 // newClientTLS creates a new TLS config for the registry client based on the provided
-// CA file and insecureSkipTLSverify flag.
-func newClientTLS(caFile string, insecureSkipTLSverify bool) (*tls.Config, error) {
+// CA file, client certificate and key files, and insecureSkipTLSverify flag.
+func newClientTLS(caFile, certFile, keyFile string, insecureSkipTLSverify bool) (*tls.Config, error) {
 	config := tls.Config{
 		InsecureSkipVerify: insecureSkipTLSverify,
 	}
@@ -349,6 +351,14 @@ func newClientTLS(caFile string, insecureSkipTLSverify bool) (*tls.Config, error
 			return nil, err
 		}
 		config.RootCAs = cp
+	}
+
+	if certFile != "" || keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, errors.Wrapf(err, "can't load client certificate and key: %s, %s", certFile, keyFile)
+		}
+		config.Certificates = []tls.Certificate{cert}
 	}
 
 	return &config, nil
@@ -386,7 +396,7 @@ func getHelmChartAndRepoName(chartName, repoURL string) (string, string, error) 
 }
 
 // UpgradeHelmReleaseIfChanged upgrades a Helm release. The boolean refers to if an upgrade was attempted.
-func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec, existing *helmRelease.Release) (*helmRelease.Release, error) {
+func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath, certFilePath, keyFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec, existing *helmRelease.Release) (*helmRelease.Release, error) {
 	log := ctrl.LoggerFrom(ctx)
 
 	settings, actionConfig, err := HelmInit(ctx, spec.ReleaseNamespace, restConfig)
@@ -398,7 +408,7 @@ func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig
 	enableClientCache := spec.Options.EnableClientCache
 	log.V(2).Info("Creating upgrade registry client", "enableClientCache", enableClientCache, "credentialsPath", credentialsPath)
 
-	registryClient, err := newDefaultRegistryClient(credentialsPath, enableClientCache, caFilePath, ptr.Deref(spec.TLSConfig, addonsv1alpha1.TLSConfig{}).InsecureSkipTLSVerify)
+	registryClient, err := newDefaultRegistryClient(credentialsPath, enableClientCache, caFilePath, certFilePath, keyFilePath, ptr.Deref(spec.TLSConfig, addonsv1alpha1.TLSConfig{}).InsecureSkipTLSVerify)
 	if err != nil {
 		return nil, err
 	}
@@ -414,6 +424,8 @@ func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig
 	upgradeClient.RepoURL = repoURL
 	upgradeClient.Version = spec.Version
 	upgradeClient.Namespace = spec.ReleaseNamespace
+	upgradeClient.CertFile = certFilePath
+	upgradeClient.KeyFile = keyFilePath
 
 	log.V(2).Info("Locating chart...")
 	cp, err := upgradeClient.LocateChart(chartName, settings)
