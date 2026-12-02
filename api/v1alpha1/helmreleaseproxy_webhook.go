@@ -69,6 +69,10 @@ func (*helmReleaseProxyWebhook) ValidateCreate(_ context.Context, newObj *HelmRe
 	if err := isUrlValid(newObj.Spec.RepoURL); err != nil {
 		return nil, err
 	}
+	if _, _, err := SplitChartDigest(newObj.Spec.Version); err != nil {
+		return nil, apierrors.NewInvalid(GroupVersion.WithKind("HelmReleaseProxy").GroupKind(), newObj.Name,
+			field.ErrorList{field.Invalid(field.NewPath("spec", "version"), newObj.Spec.Version, err.Error())})
+	}
 
 	return nil, nil
 }
@@ -105,6 +109,10 @@ func (*helmReleaseProxyWebhook) ValidateUpdate(_ context.Context, oldObj, newObj
 			field.Invalid(field.NewPath("spec", "ReconcileStrategy"),
 				newObj.Spec.ReconcileStrategy, "field is immutable"),
 		)
+	}
+
+	if _, _, err := SplitChartDigest(newObj.Spec.Version); err != nil {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "version"), newObj.Spec.Version, err.Error()))
 	}
 
 	// TODO: add webhook for ReleaseName. Currently it's being set if the release name is generated.

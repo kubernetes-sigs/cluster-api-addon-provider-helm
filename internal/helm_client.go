@@ -18,15 +18,20 @@ package internal
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/pkg/errors"
@@ -232,6 +237,10 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 
 	actionConfig.RegistryClient = registryClient
 
+	version, digest, err := addonsv1alpha1.SplitChartDigest(spec.Version)
+	if err != nil {
+		return nil, err
+	}
 	chartName, repoURL, err := getHelmChartAndRepoName(spec.ChartName, spec.RepoURL)
 	if err != nil {
 		return nil, err
@@ -239,7 +248,7 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 
 	installClient := generateHelmInstallConfig(actionConfig, &spec.Options)
 	installClient.RepoURL = repoURL
-	installClient.Version = spec.Version
+	installClient.Version = locateVersion(spec.RepoURL, version, digest)
 	installClient.Namespace = spec.ReleaseNamespace
 
 	if spec.ReleaseName == "" {
@@ -252,7 +261,7 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 	installClient.ReleaseName = spec.ReleaseName
 
 	log.V(2).Info("Locating chart...")
-	cp, err := installClient.LocateChart(chartName, settings)
+	cp, err := installClient.LocateChart(chartReference(chartName, spec.RepoURL, digest), settings)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +298,9 @@ func (c *HelmClient) InstallHelmRelease(ctx context.Context, restConfig *rest.Co
 	}
 	chartRequested, err := helmLoader.Load(cp)
 	if err != nil {
+		return nil, err
+	}
+	if err := verifyChart(cp, chartRequested, spec.RepoURL, version, digest); err != nil {
 		return nil, err
 	}
 	log.V(1).Info("Installing with Helm", "chart", spec.ChartName, "repo", spec.RepoURL)
@@ -385,6 +397,64 @@ func getHelmChartAndRepoName(chartName, repoURL string) (string, string, error) 
 	return chartName, repoURL, nil
 }
 
+// chartReference is the chart Helm locates. An OCI chart pinned to a digest is pulled by the digest, e.g.
+// oci://repo-url/chart-name@sha256:..., so the chart name stays free of it for generating a release name.
+func chartReference(chartName, repoURL, digest string) string {
+	if digest != "" && registry.IsOCI(repoURL) {
+		return chartName + "@" + digest
+	}
+
+	return chartName
+}
+
+// locateVersion is the version Helm locates a chart by. An OCI chart pinned to a digest is pulled by the digest
+// alone: given a version as well, Helm also resolves the version's tag and refuses the chart once a publisher has
+// moved that tag to another digest.
+func locateVersion(repoURL, version, digest string) string {
+	if digest != "" && registry.IsOCI(repoURL) {
+		return ""
+	}
+
+	return version
+}
+
+// sameVersion tells whether two chart versions are the same, with or without a v prefix.
+func sameVersion(a, b string) bool {
+	va, errA := semver.NewVersion(a)
+	vb, errB := semver.NewVersion(b)
+
+	return errA == nil && errB == nil && va.Equal(vb)
+}
+
+// verifyChart checks a chart pinned to a digest. An OCI chart, pulled by that digest, must be the pinned version.
+// An archive from an HTTP repository must have the digest, the sha256 of the archive as the repository index lists it.
+func verifyChart(chartPath string, c *helmChart.Chart, repoURL, version, digest string) error {
+	if digest == "" {
+		return nil
+	}
+	if registry.IsOCI(repoURL) {
+		if !sameVersion(c.Metadata.Version, version) {
+			return errors.Errorf("chart %s %s is version %s, not %s", c.Metadata.Name, digest, c.Metadata.Version, version)
+		}
+
+		return nil
+	}
+	f, err := os.Open(chartPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != digest {
+		return errors.Errorf("chart archive %s has digest %s, not %s", filepath.Base(chartPath), got, digest)
+	}
+
+	return nil
+}
+
 // UpgradeHelmReleaseIfChanged upgrades a Helm release. The boolean refers to if an upgrade was attempted.
 func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec addonsv1alpha1.HelmReleaseProxySpec, existing *helmRelease.Release) (*helmRelease.Release, error) {
 	log := ctrl.LoggerFrom(ctx)
@@ -405,6 +475,10 @@ func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig
 
 	actionConfig.RegistryClient = registryClient
 
+	version, digest, err := addonsv1alpha1.SplitChartDigest(spec.Version)
+	if err != nil {
+		return nil, err
+	}
 	chartName, repoURL, err := getHelmChartAndRepoName(spec.ChartName, spec.RepoURL)
 	if err != nil {
 		return nil, err
@@ -412,11 +486,11 @@ func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig
 
 	upgradeClient := generateHelmUpgradeConfig(actionConfig, &spec.Options)
 	upgradeClient.RepoURL = repoURL
-	upgradeClient.Version = spec.Version
+	upgradeClient.Version = locateVersion(spec.RepoURL, version, digest)
 	upgradeClient.Namespace = spec.ReleaseNamespace
 
 	log.V(2).Info("Locating chart...")
-	cp, err := upgradeClient.LocateChart(chartName, settings)
+	cp, err := upgradeClient.LocateChart(chartReference(chartName, spec.RepoURL, digest), settings)
 	if err != nil {
 		return nil, err
 	}
@@ -457,6 +531,9 @@ func (c *HelmClient) UpgradeHelmReleaseIfChanged(ctx context.Context, restConfig
 	}
 	if chartRequested == nil {
 		return nil, errors.Errorf("failed to load request chart %s", chartName)
+	}
+	if err := verifyChart(cp, chartRequested, spec.RepoURL, version, digest); err != nil {
+		return nil, err
 	}
 
 	shouldUpgrade, err := shouldUpgradeHelmRelease(ctx, *existing, chartRequested, vals)
