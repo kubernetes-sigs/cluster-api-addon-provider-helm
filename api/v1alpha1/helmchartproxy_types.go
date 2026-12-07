@@ -237,6 +237,11 @@ type TLSConfig struct {
 	// +optional
 	CASecretRef *corev1.SecretReference `json:"caSecret,omitempty"`
 
+	// ClientCertSecretRef is a reference to a Secret containing the TLS client certificate and key at the keys tls.crt and tls.key.
+	// It is used to authenticate to chart repositories and OCI registries that require mutual TLS. The Secret must be in the same namespace as the proxy.
+	// +optional
+	ClientCertSecretRef *corev1.SecretReference `json:"clientCertSecret,omitempty"`
+
 	// InsecureSkipTLSVerify controls whether the Helm client should verify the server's certificate.
 	// +optional
 	InsecureSkipTLSVerify bool `json:"insecureSkipTLSVerify,omitempty"`
