@@ -17,15 +17,28 @@ limitations under the License.
 package internal
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
 	helmAction "helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/chart/common"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmLoader "helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/chart/v2/util"
+	helmCli "helm.sh/helm/v4/pkg/cli"
 	helmKube "helm.sh/helm/v4/pkg/kube"
+	"helm.sh/helm/v4/pkg/registry"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	addonsv1alpha1 "sigs.k8s.io/cluster-api-addon-provider-helm/api/v1alpha1"
 )
@@ -296,4 +309,199 @@ func TestGenerateHelmUpgradeConfig(t *testing.T) {
 			tc.assert(g, upgrade)
 		})
 	}
+}
+
+func TestChartReference(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		repoURL string
+		digest  string
+		want    string
+	}{
+		{name: "HTTP repository", repoURL: "https://charts.example.com", want: "nginx"},
+		{name: "HTTP repository with digest", repoURL: "https://charts.example.com", digest: "sha256:abc", want: "nginx"},
+		{name: "OCI repository", repoURL: "oci://registry.example.com/charts", want: "oci://registry.example.com/charts/nginx"},
+		{name: "OCI repository with digest", repoURL: "oci://registry.example.com/charts", digest: "sha256:abc", want: "oci://registry.example.com/charts/nginx@sha256:abc"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			chartName, _, err := getHelmChartAndRepoName("nginx", tc.repoURL)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(chartReference(chartName, tc.repoURL, tc.digest)).To(Equal(tc.want))
+		})
+	}
+}
+
+func TestLocateVersion(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		repoURL string
+		digest  string
+		want    string
+	}{
+		{name: "HTTP repository", repoURL: "https://charts.example.com", digest: "sha256:abc", want: "1.2.3"},
+		{name: "OCI repository", repoURL: "oci://registry.example.com/charts", want: "1.2.3"},
+		{name: "OCI repository with digest", repoURL: "oci://registry.example.com/charts", digest: "sha256:abc"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			NewWithT(t).Expect(locateVersion(tc.repoURL, "1.2.3", tc.digest)).To(Equal(tc.want))
+		})
+	}
+}
+
+// savedChart writes a chart named nginx at the version to a new archive and returns its path.
+func savedChart(t *testing.T, version, values string) string {
+	t.Helper()
+	path, err := util.Save(&chart.Chart{
+		Metadata: &chart.Metadata{APIVersion: chart.APIVersionV2, Name: "nginx", Version: version},
+		Raw:      []*common.File{{Name: "values.yaml", Data: []byte(values)}},
+	}, t.TempDir())
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+
+	return path
+}
+
+func TestVerifyChart(t *testing.T) {
+	t.Parallel()
+
+	chartPath := savedChart(t, "1.2.3", "")
+	c, err := helmLoader.Load(chartPath)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	archive, err := os.ReadFile(chartPath)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	sum := sha256.Sum256(archive)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	const httpRepo, ociRepo = "https://charts.example.com", "oci://registry.example.com/charts"
+
+	testCases := []struct {
+		name    string
+		repoURL string
+		version string
+		digest  string
+		wantErr bool
+	}{
+		{name: "no digest", repoURL: httpRepo, version: "1.2.3"},
+		{name: "matching digest", repoURL: httpRepo, version: "1.2.3", digest: digest},
+		{name: "other digest", repoURL: httpRepo, version: "1.2.3", digest: "sha256:abc", wantErr: true},
+		{name: "OCI chart of the version", repoURL: ociRepo, version: "1.2.3", digest: "sha256:abc"},
+		{name: "OCI chart of the version with a v prefix", repoURL: ociRepo, version: "v1.2.3", digest: "sha256:abc"},
+		{name: "OCI chart of another version", repoURL: ociRepo, version: "1.2.4", digest: "sha256:abc", wantErr: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			err := verifyChart(chartPath, c, tc.repoURL, tc.version, tc.digest)
+			if tc.wantErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+// ociRegistry serves charts as an OCI registry does, by digest and by tag, and returns each chart's manifest digest.
+// Each chart is tagged with its version, so a later chart of the same version moves the tag from an earlier one.
+func ociRegistry(t *testing.T, charts ...string) (*httptest.Server, []string) {
+	t.Helper()
+	g := NewWithT(t)
+	blobs := map[string][]byte{}
+	manifests := map[string][]byte{}
+	digestOf := func(data []byte) string {
+		sum := sha256.Sum256(data)
+
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+	blob := func(mediaType string, data []byte) map[string]any {
+		blobs[digestOf(data)] = data
+
+		return map[string]any{"mediaType": mediaType, "digest": digestOf(data), "size": len(data)}
+	}
+	digests := make([]string, 0, len(charts))
+	for _, chartPath := range charts {
+		c, err := helmLoader.Load(chartPath)
+		g.Expect(err).NotTo(HaveOccurred())
+		archive, err := os.ReadFile(chartPath)
+		g.Expect(err).NotTo(HaveOccurred())
+		config, err := json.Marshal(c.Metadata)
+		g.Expect(err).NotTo(HaveOccurred())
+		manifest, err := json.Marshal(map[string]any{
+			"schemaVersion": 2,
+			"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+			"config":        blob(registry.ConfigMediaType, config),
+			"layers":        []any{blob(registry.ChartLayerMediaType, archive)},
+		})
+		g.Expect(err).NotTo(HaveOccurred())
+		manifests[digestOf(manifest)] = manifest
+		manifests[c.Metadata.Version] = manifest
+		digests = append(digests, digestOf(manifest))
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data []byte
+		contentType := "application/octet-stream"
+		if ref, ok := strings.CutPrefix(r.URL.Path, "/v2/charts/nginx/manifests/"); ok {
+			data, contentType = manifests[ref], "application/vnd.oci.image.manifest.v1+json"
+		} else if digest, ok := strings.CutPrefix(r.URL.Path, "/v2/charts/nginx/blobs/"); ok {
+			data = blobs[digest]
+		}
+		if data == nil {
+			http.NotFound(w, r)
+
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Docker-Content-Digest", digestOf(data))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	return server, digests
+}
+
+func TestLocatePinnedOCIChartAfterItsTagMoved(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	server, digests := ociRegistry(t, savedChart(t, "1.2.3", "pinned: true\n"), savedChart(t, "1.2.3", "pinned: false\n"))
+	registryClient, err := registry.NewClient(registry.ClientOptPlainHTTP())
+	g.Expect(err).NotTo(HaveOccurred())
+	settings := helmCli.New()
+	settings.RepositoryCache = t.TempDir()
+	settings.RepositoryConfig = filepath.Join(t.TempDir(), "repositories.yaml")
+	repoURL := "oci://" + strings.TrimPrefix(server.URL, "http://") + "/charts"
+
+	version, digest, err := addonsv1alpha1.SplitChartDigest("1.2.3@" + digests[0])
+	g.Expect(err).NotTo(HaveOccurred())
+	chartName, _, err := getHelmChartAndRepoName("nginx", repoURL)
+	g.Expect(err).NotTo(HaveOccurred())
+	reference := chartReference(chartName, repoURL, digest)
+	install := helmAction.NewInstall(&helmAction.Configuration{RegistryClient: registryClient})
+
+	install.Version = version
+	_, err = install.LocateChart(reference, settings)
+	g.Expect(err).To(HaveOccurred())
+
+	install.Version = locateVersion(repoURL, version, digest)
+	chartPath, err := install.LocateChart(reference, settings)
+	g.Expect(err).NotTo(HaveOccurred())
+	c, err := helmLoader.Load(chartPath)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(verifyChart(chartPath, c, repoURL, version, digest)).To(Succeed())
+	g.Expect(c.Values).To(HaveKeyWithValue("pinned", true))
 }

@@ -60,7 +60,8 @@ type HelmReleaseProxySpec struct {
 	ReleaseNamespace string `json:"namespace"`
 
 	// Version is the version of the Helm chart. If it is not specified, the chart will use
-	// and be kept up to date with the latest version.
+	// and be kept up to date with the latest version. To pin the chart to a digest, write the version as
+	// <version>@sha256:<digest>, with an exact version. A new digest under the same version does not upgrade the release.
 	// +optional
 	Version string `json:"version,omitempty"`
 

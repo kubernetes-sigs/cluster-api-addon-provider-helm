@@ -83,6 +83,10 @@ func (*helmChartProxyWebhook) ValidateCreate(_ context.Context, newObj *HelmChar
 	if err := isUrlValid(newObj.Spec.RepoURL); err != nil {
 		return nil, err
 	}
+	if _, _, err := SplitChartDigest(newObj.Spec.Version); err != nil {
+		return nil, apierrors.NewInvalid(GroupVersion.WithKind("HelmChartProxy").GroupKind(), newObj.Name,
+			field.ErrorList{field.Invalid(field.NewPath("spec", "version"), newObj.Spec.Version, err.Error())})
+	}
 	if allErrs := validateSecretReferences(nil, newObj); len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(GroupVersion.WithKind("HelmChartProxy").GroupKind(), newObj.Name, allErrs)
 	}
@@ -101,6 +105,9 @@ func (*helmChartProxyWebhook) ValidateUpdate(_ context.Context, oldObj, newObj *
 			field.Invalid(field.NewPath("spec", "RepoURL"),
 				newObj.Spec.ReleaseNamespace, err.Error()),
 		)
+	}
+	if _, _, err := SplitChartDigest(newObj.Spec.Version); err != nil {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "version"), newObj.Spec.Version, err.Error()))
 	}
 	allErrs = append(allErrs, validateSecretReferences(oldObj, newObj)...)
 

@@ -116,6 +116,7 @@ We use the `clusterSelector` to select the workload cluster to install the chart
 
 The `repoURL` and `chartName` are used to specify the chart to install.
 User shall specify chart-path `oci://repo-url/chart-name` as `repoURL: oci://repo-url` and `chartName: chart-name` in HCP CR. This format is consistent with other types of charts as well (e.g. `https://repo-url/chart-name` as `repoURL: https://repo-url` and `chartName: chart-name`).
+To pin the chart by digest, write the `version` as `<version>@sha256:<digest>`, with an exact version. An OCI chart is then pulled by its digest alone and its version is checked. For an HTTP repository the digest is the sha256 of the chart archive, written with the `sha256:` prefix, and an archive that has been replaced fails until you update the pin.
 The `valuesTemplate` is used to specify the values to use when installing the chart. It supports Go templating, and here we set `controller.name` to the name of the selected cluster + `-nginx`. We also set `controller.nginxStatus.allowCidrs` to include the first entry in the workload cluster's pod CIDR blocks.
 
 Helm options like `wait`, `skipCrds`, `timeout`, `waitForJobs`, etc. can be specified with `options` field as shown in above mentioned example, to control behaviour of helm operations(Install, Upgrade, Delete, etc). Please check CRD spec for all supported helm options and its behaviour.
