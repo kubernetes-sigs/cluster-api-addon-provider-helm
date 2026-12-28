@@ -317,15 +317,38 @@ func (r *HelmReleaseProxyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		}()
 	}
 
+	certFilePath, keyFilePath, err := r.getClientCertFiles(ctx, helmReleaseProxy)
+	if err != nil {
+		wrappedErr := errors.Wrapf(err, "failed to get TLS client certificate files for cluster")
+		conditions.Set(helmReleaseProxy, metav1.Condition{
+			Type:    addonsv1alpha1.ClusterAvailableCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  addonsv1alpha1.GetClientCertificateFailedReason,
+			Message: wrappedErr.Error(),
+		})
+
+		return ctrl.Result{}, wrappedErr
+	}
+
+	if certFilePath != "" {
+		defer func() {
+			for _, filePath := range []string{certFilePath, keyFilePath} {
+				if err := os.Remove(filePath); err != nil {
+					log.Error(err, "failed to remove TLS client certificate file in path", "path", filePath)
+				}
+			}
+		}()
+	}
+
 	log.V(2).Info("Reconciling HelmReleaseProxy", "releaseProxyName", helmReleaseProxy.Name)
-	err = r.reconcileNormal(ctx, helmReleaseProxy, r.HelmClient, credentialsPath, caFilePath, restConfig)
+	err = r.reconcileNormal(ctx, helmReleaseProxy, r.HelmClient, credentialsPath, caFilePath, certFilePath, keyFilePath, restConfig)
 
 	return ctrl.Result{}, err
 }
 
 // reconcileNormal handles HelmReleaseProxy reconciliation when it is not being deleted. This will install or upgrade the HelmReleaseProxy on the Cluster.
 // It will set the ReleaseName on the HelmReleaseProxy if the name is generated and also set the release status and release revision.
-func (r *HelmReleaseProxyReconciler) reconcileNormal(ctx context.Context, helmReleaseProxy *addonsv1alpha1.HelmReleaseProxy, client internal.Client, credentialsPath, caFilePath string, restConfig *rest.Config) error {
+func (r *HelmReleaseProxyReconciler) reconcileNormal(ctx context.Context, helmReleaseProxy *addonsv1alpha1.HelmReleaseProxy, client internal.Client, credentialsPath, caFilePath, certFilePath, keyFilePath string, restConfig *rest.Config) error {
 	log := ctrl.LoggerFrom(ctx)
 
 	log.V(2).Info("Reconciling HelmReleaseProxy on cluster", "HelmReleaseProxy", helmReleaseProxy.Name, "cluster", helmReleaseProxy.Spec.ClusterRef.Name)
@@ -349,7 +372,7 @@ func (r *HelmReleaseProxyReconciler) reconcileNormal(ctx context.Context, helmRe
 		helmReleaseProxy.SetAnnotations(annotations)
 	}
 
-	release, err := client.InstallOrUpgradeHelmRelease(ctx, restConfig, credentialsPath, caFilePath, helmReleaseProxy.Spec)
+	release, err := client.InstallOrUpgradeHelmRelease(ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, helmReleaseProxy.Spec)
 	if err != nil {
 		log.Error(err, fmt.Sprintf("Failed to install or upgrade release '%s' on cluster %s", helmReleaseProxy.Spec.ReleaseName, helmReleaseProxy.Spec.ClusterRef.Name))
 		conditions.Set(helmReleaseProxy, metav1.Condition{
@@ -613,4 +636,77 @@ func writeCACertificateToFile(ctx context.Context, caCertificate []byte) (string
 	}
 
 	return caCertFile.Name(), nil
+}
+
+// getClientCertFiles fetches the TLS client certificate and key from a Secret and writes them to temporary files,
+// returning the paths to the certificate and key files.
+func (r *HelmReleaseProxyReconciler) getClientCertFiles(ctx context.Context, helmReleaseProxy *addonsv1alpha1.HelmReleaseProxy) (string, string, error) {
+	if helmReleaseProxy.Spec.TLSConfig == nil ||
+		helmReleaseProxy.Spec.TLSConfig.ClientCertSecretRef == nil ||
+		helmReleaseProxy.Spec.TLSConfig.ClientCertSecretRef.Name == "" {
+		return "", "", nil
+	}
+
+	cert, key, err := r.getClientCertificateFromSecret(ctx, helmReleaseProxy.Spec.TLSConfig.ClientCertSecretRef.Name, helmReleaseProxy.Namespace)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Write to files
+	certFilePath, err := writeClientCertificateFile(ctx, "tls-*.crt", cert)
+	if err != nil {
+		return "", "", err
+	}
+
+	keyFilePath, err := writeClientCertificateFile(ctx, "tls-*.key", key)
+	if err != nil {
+		_ = os.Remove(certFilePath)
+		return "", "", err
+	}
+
+	return certFilePath, keyFilePath, nil
+}
+
+// getClientCertificateFromSecret returns the TLS client certificate and key from a Secret.
+func (r *HelmReleaseProxyReconciler) getClientCertificateFromSecret(ctx context.Context, name, namespace string) ([]byte, []byte, error) {
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, secret); err != nil {
+		return nil, nil, err
+	}
+
+	cert, ok := secret.Data[corev1.TLSCertKey]
+	if !ok {
+		return nil, nil, errors.New(fmt.Sprintf("key %s not found in secret %s/%s", corev1.TLSCertKey, namespace, name))
+	}
+
+	key, ok := secret.Data[corev1.TLSPrivateKeyKey]
+	if !ok {
+		return nil, nil, errors.New(fmt.Sprintf("key %s not found in secret %s/%s", corev1.TLSPrivateKeyKey, namespace, name))
+	}
+
+	return cert, key, nil
+}
+
+// writeClientCertificateFile writes TLS client certificate data to a temporary file.
+func writeClientCertificateFile(ctx context.Context, pattern string, data []byte) (string, error) {
+	log := ctrl.LoggerFrom(ctx)
+	log.V(2).Info("Writing TLS client certificate data to file", "pattern", pattern)
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+
+		return "", err
+	}
+
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+
+	return f.Name(), nil
 }

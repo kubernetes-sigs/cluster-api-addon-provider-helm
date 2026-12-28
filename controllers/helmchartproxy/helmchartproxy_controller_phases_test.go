@@ -1428,7 +1428,8 @@ func TestConstructHelmReleaseProxyRestrictsSecretNamespaces(t *testing.T) {
 				Secret: corev1.SecretReference{Name: "credentials", Namespace: "tenant-b"},
 			},
 			TLSConfig: &addonsv1alpha1.TLSConfig{
-				CASecretRef: &corev1.SecretReference{Name: "ca", Namespace: "tenant-b"},
+				CASecretRef:         &corev1.SecretReference{Name: "ca", Namespace: "tenant-b"},
+				ClientCertSecretRef: &corev1.SecretReference{Name: "client-cert", Namespace: "tenant-b"},
 			},
 		},
 	}
@@ -1439,7 +1440,9 @@ func TestConstructHelmReleaseProxyRestrictsSecretNamespaces(t *testing.T) {
 	g.Expect(result.Spec.Credentials.Secret.Namespace).To(Equal(helmChartProxy.Namespace))
 	g.Expect(result.Spec.TLSConfig.CASecretRef.Namespace).To(Equal(helmChartProxy.Namespace))
 	g.Expect(helmChartProxy.Spec.Credentials.Secret.Namespace).To(Equal("tenant-b"))
+	g.Expect(result.Spec.TLSConfig.ClientCertSecretRef.Namespace).To(Equal(helmChartProxy.Namespace))
 	g.Expect(helmChartProxy.Spec.TLSConfig.CASecretRef.Namespace).To(Equal("tenant-b"))
+	g.Expect(helmChartProxy.Spec.TLSConfig.ClientCertSecretRef.Namespace).To(Equal("tenant-b"))
 }
 
 func TestConstructHelmReleaseProxyCorrectsExistingSecretNamespaces(t *testing.T) {
@@ -1453,7 +1456,8 @@ func TestConstructHelmReleaseProxyCorrectsExistingSecretNamespaces(t *testing.T)
 				Secret: corev1.SecretReference{Name: "credentials", Namespace: "tenant-b"},
 			},
 			TLSConfig: &addonsv1alpha1.TLSConfig{
-				CASecretRef: &corev1.SecretReference{Name: "ca", Namespace: "tenant-b"},
+				CASecretRef:         &corev1.SecretReference{Name: "ca", Namespace: "tenant-b"},
+				ClientCertSecretRef: &corev1.SecretReference{Name: "client-cert", Namespace: "tenant-b"},
 			},
 		},
 	}
@@ -1471,6 +1475,33 @@ func TestConstructHelmReleaseProxyCorrectsExistingSecretNamespaces(t *testing.T)
 	g.Expect(result).NotTo(BeNil())
 	g.Expect(result.Spec.Credentials.Secret.Namespace).To(Equal(helmChartProxy.Namespace))
 	g.Expect(result.Spec.TLSConfig.CASecretRef.Namespace).To(Equal(helmChartProxy.Namespace))
+	g.Expect(result.Spec.TLSConfig.ClientCertSecretRef.Namespace).To(Equal(helmChartProxy.Namespace))
+}
+
+func TestConstructHelmReleaseProxyCorrectsExistingClientCertSecretNamespace(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	helmChartProxy := &addonsv1alpha1.HelmChartProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "tenant-a"},
+		Spec: addonsv1alpha1.HelmChartProxySpec{
+			TLSConfig: &addonsv1alpha1.TLSConfig{
+				ClientCertSecretRef: &corev1.SecretReference{Name: "client-cert", Namespace: "tenant-b"},
+			},
+		},
+	}
+	existing := &addonsv1alpha1.HelmReleaseProxy{
+		ObjectMeta: metav1.ObjectMeta{Name: "release", Namespace: "tenant-a"},
+		Spec: addonsv1alpha1.HelmReleaseProxySpec{
+			TLSConfig: helmChartProxy.Spec.TLSConfig.DeepCopy(),
+		},
+	}
+	cluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+
+	result := constructHelmReleaseProxy(existing, helmChartProxy, "", cluster)
+
+	g.Expect(result).NotTo(BeNil())
+	g.Expect(result.Spec.TLSConfig.ClientCertSecretRef.Namespace).To(Equal(helmChartProxy.Namespace))
 }
 
 func TestShouldReinstallHelmRelease(t *testing.T) {

@@ -310,6 +310,21 @@ spec:
                         type: string
                     type: object
                     x-kubernetes-map-type: atomic
+                  clientCertSecret:
+                    description: |-
+                      ClientCertSecretRef is a reference to a Secret containing the TLS client certificate and key at the keys tls.crt and tls.key.
+                      It is used to authenticate to chart repositories and OCI registries that require mutual TLS. The Secret must be in the same namespace as the proxy.
+                    properties:
+                      name:
+                        description: name is unique within a namespace to reference
+                          a secret resource.
+                        type: string
+                      namespace:
+                        description: namespace defines the space within which the
+                          secret name must be unique.
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
                   insecureSkipTLSVerify:
                     description: InsecureSkipTLSVerify controls whether the Helm client
                       should verify the server's certificate.

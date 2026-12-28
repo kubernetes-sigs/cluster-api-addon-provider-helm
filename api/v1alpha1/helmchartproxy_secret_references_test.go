@@ -325,6 +325,85 @@ func TestWebhookSecretReferenceUpdates(t *testing.T) {
 	}
 }
 
+func TestClientCertSecretReferenceValidation(t *testing.T) {
+	t.Parallel()
+
+	const invalidField = "spec.tlsConfig.clientCertSecret.namespace"
+	renamedClientCert := newClientCertSecretReferenceTestProxy("kube-system")
+	renamedClientCert.Spec.TLSConfig.ClientCertSecretRef.Name = "other-client-cert"
+
+	testCases := []struct {
+		name          string
+		oldProxy      *HelmChartProxy
+		proxy         *HelmChartProxy
+		invalidFields []string
+	}{
+		{name: "empty client certificate namespace", proxy: newClientCertSecretReferenceTestProxy("")},
+		{name: "matching client certificate namespace", proxy: newClientCertSecretReferenceTestProxy("tenant-a")},
+		{
+			name:          "foreign client certificate namespace",
+			proxy:         newClientCertSecretReferenceTestProxy("kube-system"),
+			invalidFields: []string{invalidField},
+		},
+		{
+			name:     "unchanged legacy client certificate reference",
+			oldProxy: newClientCertSecretReferenceTestProxy("kube-system"),
+			proxy:    newClientCertSecretReferenceTestProxy("kube-system"),
+		},
+		{
+			name:          "introducing foreign client certificate",
+			oldProxy:      newSecretReferenceTestProxy("-", "-"),
+			proxy:         newClientCertSecretReferenceTestProxy("kube-system"),
+			invalidFields: []string{invalidField},
+		},
+		{
+			name:          "changing foreign client certificate name",
+			oldProxy:      newClientCertSecretReferenceTestProxy("kube-system"),
+			proxy:         renamedClientCert,
+			invalidFields: []string{invalidField},
+		},
+		{
+			name:     "correcting client certificate namespace",
+			oldProxy: newClientCertSecretReferenceTestProxy("kube-system"),
+			proxy:    newClientCertSecretReferenceTestProxy("tenant-a"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			allErrs := validateSecretReferences(tc.oldProxy, tc.proxy)
+			g.Expect(allErrs).To(HaveLen(len(tc.invalidFields)))
+			for i, field := range tc.invalidFields {
+				g.Expect(allErrs[i].Field).To(Equal(field))
+			}
+
+			var err error
+			if tc.oldProxy == nil {
+				_, err = (&helmChartProxyWebhook{}).ValidateCreate(context.Background(), tc.proxy)
+			} else {
+				_, err = (&helmChartProxyWebhook{}).ValidateUpdate(context.Background(), tc.oldProxy, tc.proxy)
+			}
+			if len(tc.invalidFields) > 0 {
+				g.Expect(apierrors.IsInvalid(err)).To(BeTrue())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func newClientCertSecretReferenceTestProxy(namespace string) *HelmChartProxy {
+	proxy := newSecretReferenceTestProxy("-", "-")
+	proxy.Spec.TLSConfig = &TLSConfig{
+		ClientCertSecretRef: &corev1.SecretReference{Name: "client-cert", Namespace: namespace},
+	}
+
+	return proxy
+}
+
 func newSecretReferenceTestProxy(credentialsNamespace, caNamespace string) *HelmChartProxy {
 	proxy := &HelmChartProxy{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "tenant-a"},

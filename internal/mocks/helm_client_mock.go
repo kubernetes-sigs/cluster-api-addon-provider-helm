@@ -75,18 +75,18 @@ func (mr *MockClientMockRecorder) GetHelmRelease(ctx, restConfig, spec any) *gom
 }
 
 // InstallOrUpgradeHelmRelease mocks base method.
-func (m *MockClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath string, spec v1alpha1.HelmReleaseProxySpec) (*v1.Release, error) {
+func (m *MockClient) InstallOrUpgradeHelmRelease(ctx context.Context, restConfig *rest.Config, credentialsPath, caFilePath, certFilePath, keyFilePath string, spec v1alpha1.HelmReleaseProxySpec) (*v1.Release, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InstallOrUpgradeHelmRelease", ctx, restConfig, credentialsPath, caFilePath, spec)
+	ret := m.ctrl.Call(m, "InstallOrUpgradeHelmRelease", ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, spec)
 	ret0, _ := ret[0].(*v1.Release)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // InstallOrUpgradeHelmRelease indicates an expected call of InstallOrUpgradeHelmRelease.
-func (mr *MockClientMockRecorder) InstallOrUpgradeHelmRelease(ctx, restConfig, credentialsPath, caFilePath, spec any) *gomock.Call {
+func (mr *MockClientMockRecorder) InstallOrUpgradeHelmRelease(ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, spec any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstallOrUpgradeHelmRelease", reflect.TypeOf((*MockClient)(nil).InstallOrUpgradeHelmRelease), ctx, restConfig, credentialsPath, caFilePath, spec)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstallOrUpgradeHelmRelease", reflect.TypeOf((*MockClient)(nil).InstallOrUpgradeHelmRelease), ctx, restConfig, credentialsPath, caFilePath, certFilePath, keyFilePath, spec)
 }
 
 // UninstallHelmRelease mocks base method.

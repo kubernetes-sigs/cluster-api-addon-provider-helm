@@ -185,5 +185,18 @@ func validateSecretReferences(oldObj, newObj *HelmChartProxy) field.ErrorList {
 		))
 	}
 
+	if tlsConfig := newObj.Spec.TLSConfig; tlsConfig != nil &&
+		tlsConfig.ClientCertSecretRef != nil &&
+		tlsConfig.ClientCertSecretRef.Namespace != "" &&
+		tlsConfig.ClientCertSecretRef.Namespace != newObj.Namespace &&
+		(oldTLSConfig == nil || oldTLSConfig.ClientCertSecretRef == nil ||
+			*tlsConfig.ClientCertSecretRef != *oldTLSConfig.ClientCertSecretRef) {
+		allErrs = append(allErrs, field.Invalid(
+			field.NewPath("spec", "tlsConfig", "clientCertSecret", "namespace"),
+			tlsConfig.ClientCertSecretRef.Namespace,
+			"must be empty or match metadata.namespace",
+		))
+	}
+
 	return allErrs
 }

@@ -280,6 +280,10 @@ func constructHelmReleaseProxy(existing *addonsv1alpha1.HelmReleaseProxy, helmCh
 			existing.Spec.TLSConfig.CASecretRef.Namespace != helmChartProxy.Namespace {
 			changed = true
 		}
+		if existing.Spec.TLSConfig != nil && existing.Spec.TLSConfig.ClientCertSecretRef != nil &&
+			existing.Spec.TLSConfig.ClientCertSecretRef.Namespace != helmChartProxy.Namespace {
+			changed = true
+		}
 
 		if !changed {
 			return nil
@@ -307,6 +311,11 @@ func constructHelmReleaseProxy(existing *addonsv1alpha1.HelmReleaseProxy, helmCh
 	if helmReleaseProxy.Spec.TLSConfig != nil && helmReleaseProxy.Spec.TLSConfig.CASecretRef != nil {
 		// CA Secrets are always resolved in the HelmChartProxy namespace.
 		helmReleaseProxy.Spec.TLSConfig.CASecretRef.Namespace = helmChartProxy.Namespace
+	}
+
+	if helmReleaseProxy.Spec.TLSConfig != nil && helmReleaseProxy.Spec.TLSConfig.ClientCertSecretRef != nil {
+		// Client certificate Secrets are always resolved in the HelmChartProxy namespace.
+		helmReleaseProxy.Spec.TLSConfig.ClientCertSecretRef.Namespace = helmChartProxy.Namespace
 	}
 
 	return helmReleaseProxy
